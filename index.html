@@ -94,7 +94,13 @@
             text-transform: uppercase;
         }
 
-        /* KOMPAKTER ADMIN BUTTON */
+        .header-actions {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        /* KOMPAKTER ADMIN & REFRESH BUTTON */
         .admin-trigger {
             font-family: 'Plus Jakarta Sans', sans-serif;
             font-size: 0.8rem;
@@ -216,6 +222,16 @@
 
         .tab-pane.active {
             display: block;
+        }
+
+        /* SYNC STATUS BAR */
+        .sync-bar {
+            font-size: 0.78rem;
+            color: var(--text-muted);
+            margin-bottom: 14px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
         }
 
         /* TABLE */
@@ -589,7 +605,10 @@
             <div class="season-sub">Saison 2026 / 2027</div>
         </div>
 
-        <button id="admin-btn" class="admin-trigger" onclick="handleAdminButtonClick()">🔒 Admin</button>
+        <div class="header-actions">
+            <button class="admin-trigger" onclick="loadFromCloud(true)" title="Daten neu laden">🔄</button>
+            <button id="admin-btn" class="admin-trigger" onclick="handleAdminButtonClick()">🔒 Admin</button>
+        </div>
     </header>
 
     <!-- NAVIGATION TABS -->
@@ -599,6 +618,10 @@
     </div>
 
     <main class="content-body">
+        <div class="sync-bar">
+            <span id="sync-status">Verbinde mit Cloud...</span>
+        </div>
+
         <!-- TAB: SPIELPLAN -->
         <section id="pane-schedule" class="tab-pane active">
             <div class="matchday-controls">
@@ -695,7 +718,7 @@
 
         <div class="modal-footer">
             <button class="btn btn-outline" onclick="closeResultModal()">Abbrechen</button>
-            <button class="btn btn-green" onclick="saveMatchResult()">Speichern</button>
+            <button class="btn btn-green" id="btn-save-result" onclick="saveMatchResult()">Speichern</button>
         </div>
     </div>
 </div>
@@ -703,46 +726,127 @@
 <div id="toast" class="toast"></div>
 
 <script>
+    // =========================================================================
+    // HIER DEINE JSONBIN.IO DATEN EINTRAGEN:
+    const JSONBIN_BIN_ID = "6b106d109ae09061bb92b316";
+    const JSONBIN_API_KEY = "$2a$10$TZEsTurkqLHVnOVBFZNxIO4dSGSUlG9oAY0RKwJ2PLkpb8Is8.OD2";
+    // =========================================================================
+
     const PLAYERS = ["Adrian", "Jeff", "Dennis", "Achim", "Jan"];
     const START_DATE = new Date("2026-11-13T00:00:00");
     const ADMIN_PASSWORD = "Lembeck91";
-    const STORAGE_KEY = "dart_club_jjagd_v3";
+    const LOCAL_FALLBACK_KEY = "dart_club_jjagd_v4";
 
     let isAdmin = false;
     let schedule = [];
     let editingMatchId = null;
 
-    window.onload = function() {
-        loadSchedule();
+    window.onload = async function() {
+        createInitialSchedule();
         populateMatchdayDropdown();
         selectCurrentMatchdayByDate();
         renderSchedule();
         renderTable();
+        await loadFromCloud(false);
     };
 
     function showToast(msg) {
         const toast = document.getElementById("toast");
         toast.textContent = msg;
         toast.classList.add("show");
-        setTimeout(() => toast.classList.remove("show"), 3000);
+        setTimeout(() => toast.classList.remove("show"), 3200);
     }
 
-    function loadSchedule() {
-        const saved = localStorage.getItem(STORAGE_KEY);
-        if (saved) {
-            try {
-                schedule = JSON.parse(saved);
-                return;
-            } catch (e) {
-                console.error("Fehler beim Laden der Daten:", e);
+    function setSyncStatus(text, color = "var(--text-muted)") {
+        const el = document.getElementById("sync-status");
+        el.textContent = text;
+        el.style.color = color;
+    }
+
+    function isCloudConfigured() {
+        return JSONBIN_BIN_ID !== "DEINE_BIN_ID_HIER_EINFUEGEN" &&
+               JSONBIN_API_KEY !== "DEIN_MASTER_KEY_HIER_EINFUEGEN" &&
+               JSONBIN_BIN_ID.trim() !== "" &&
+               JSONBIN_API_KEY.trim() !== "";
+    }
+
+    // DATEN AUS DER CLOUD LADEN (FÜR ALLE BESUCHER)
+    async function loadFromCloud(manualRefresh) {
+        if (!isCloudConfigured()) {
+            setSyncStatus("⚠️ Cloud-Key fehlt noch (aktuell nur lokaler Modus)", "#f59e0b");
+            const localSaved = localStorage.getItem(LOCAL_FALLBACK_KEY);
+            if (localSaved) {
+                schedule = JSON.parse(localSaved);
+                renderSchedule();
+                renderTable();
+            }
+            return;
+        }
+
+        setSyncStatus("⏳ Lade aktuelle Ergebnisse...");
+        try {
+            const response = await fetch(`https://api.jsonbin.io/v3/b/${JSONBIN_BIN_ID}/latest`, {
+                method: "GET",
+                headers: {
+                    "X-Master-Key": JSONBIN_API_KEY
+                }
+            });
+
+            if (!response.ok) throw new Error("Netzwerkfehler beim Laden");
+
+            const data = await response.json();
+            if (Array.isArray(data.record) && data.record.length > 0) {
+                schedule = data.record;
+                localStorage.setItem(LOCAL_FALLBACK_KEY, JSON.stringify(schedule));
+                renderSchedule();
+                renderTable();
+                setSyncStatus("🟢 Live-Daten aktuell (" + new Date().toLocaleTimeString("de-DE", {hour: '2-digit', minute:'2-digit'}) + " Uhr)", "var(--dart-green-light)");
+                if (manualRefresh) showToast("Daten aktualisiert!");
+            } else {
+                // Bin ist noch leer -> Initialen Spielplan einmalig hochladen
+                await saveToCloud();
+            }
+        } catch (err) {
+            console.error(err);
+            setSyncStatus("⚠️ Offline-Modus (lokale Kopie geladen)", "#ef4444");
+            const localSaved = localStorage.getItem(LOCAL_FALLBACK_KEY);
+            if (localSaved) {
+                schedule = JSON.parse(localSaved);
+                renderSchedule();
+                renderTable();
             }
         }
-        createInitialSchedule();
-        saveSchedule();
     }
 
-    function saveSchedule() {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(schedule));
+    // DATEN IN DIE CLOUD SPEICHERN (NUR WENN JAN ÄNDERT)
+    async function saveToCloud() {
+        localStorage.setItem(LOCAL_FALLBACK_KEY, JSON.stringify(schedule));
+
+        if (!isCloudConfigured()) {
+            showToast("Lokal gespeichert (Cloud-Keys noch nicht eingetragen).");
+            return;
+        }
+
+        setSyncStatus("⏳ Speichere Ergebnisse online...");
+        try {
+            const response = await fetch(`https://api.jsonbin.io/v3/b/${JSONBIN_BIN_ID}`, {
+                method: "PUT",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Master-Key": JSONBIN_API_KEY
+                },
+                body: JSON.stringify(schedule)
+            });
+
+            if (!response.ok) throw new Error("Fehler beim Speichern in der Cloud");
+
+            setSyncStatus("🟢 Online gespeichert (" + new Date().toLocaleTimeString("de-DE", {hour: '2-digit', minute:'2-digit'}) + " Uhr)", "var(--dart-green-light)");
+            showToast("Online gespeichert! Alle Spieler sehen das Ergebnis jetzt.");
+        } catch (err) {
+            console.error(err);
+            setSyncStatus("❌ Fehler beim Online-Speichern", "#ef4444");
+            showToast("Fehler beim Online-Speichern! Bitte Internetverbindung prüfen.");
+        }
     }
 
     function createInitialSchedule() {
@@ -1050,7 +1154,7 @@
         editingMatchId = null;
     }
 
-    function saveMatchResult() {
+    async function saveMatchResult() {
         if (!isAdmin || editingMatchId === null) return;
 
         const m1p1 = parseInt(document.getElementById("inp-m1-p1").value, 10);
@@ -1063,6 +1167,10 @@
             return;
         }
 
+        const saveBtn = document.getElementById("btn-save-result");
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Speichert...";
+
         const m = schedule.find(item => item.id === editingMatchId);
         m.m1_p1 = m1p1;
         m.m1_p2 = m1p2;
@@ -1070,11 +1178,13 @@
         m.m2_p2 = m2p2;
         m.completed = true;
 
-        saveSchedule();
         closeResultModal();
         renderSchedule();
         renderTable();
-        showToast("Ergebnis gespeichert & Tabelle aktualisiert!");
+        await saveToCloud();
+
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Speichern";
     }
 
     // TABS
@@ -1099,15 +1209,14 @@
         if (!file) return;
 
         const reader = new FileReader();
-        reader.onload = function(e) {
+        reader.onload = async function(e) {
             try {
                 const imported = JSON.parse(e.target.result);
                 if (Array.isArray(imported) && imported.length > 0) {
                     schedule = imported;
-                    saveSchedule();
                     renderSchedule();
                     renderTable();
-                    showToast("Backup erfolgreich geladen!");
+                    await saveToCloud();
                 } else {
                     showToast("Ungültige Backup-Datei.");
                 }
